@@ -32,6 +32,12 @@ const bad = await new Promise((res) => {
   w.onopen = () => { res('open'); w.close(); }; w.onerror = () => res('refused');
 });
 ok(bad === 'refused', 'http(s) origin refused');
+const moz = await new Promise((res) => {
+  const w = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Origin: 'moz-extension://abc' } });
+  w.onopen = () => { res('open'); w.close(); }; w.onerror = () => res('refused');
+});
+ok(moz === 'open', 'moz-extension origin accepted');
+await sleep(300);
 
 // fake extension
 const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Origin: 'chrome-extension://abc' } });

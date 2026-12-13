@@ -193,6 +193,164 @@ export function pageTool(op, args) {
     }
     case 'viewport':
       return { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, sx: scrollX, sy: scrollY };
+
+    // ---- synthetic input, for browsers without CDP (Firefox / Tor Browser). Events have isTrusted=false. ----
+    case 'set_files': {
+      const el = elOf(args.ref);
+      if (el.tagName !== 'INPUT' || el.type !== 'file') throw new Error(`${args.ref} is not <input type=file>`);
+      const dt = new DataTransfer();
+      for (const f of args.files) {
+        const bin = atob(f.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        dt.items.add(new File([bytes], f.name, { type: f.type || '' }));
+      }
+      el.files = dt.files;
+      fire(el, 'input', 'change');
+      return `Set ${args.files.length} file(s)`;
+    }
+    case 'synth': {
+      const k = args.kind;
+      const mods = args.mods || 0; // alt=1 ctrl=2 meta=4 shift=8
+      const modInit = { altKey: !!(mods & 1), ctrlKey: !!(mods & 2), metaKey: !!(mods & 4), shiftKey: !!(mods & 8) };
+      const at = (x, y) => {
+        let el = document.elementFromPoint(x, y);
+        while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+        if (!el) throw new Error(`Nothing at (${x}, ${y}); the point is outside the viewport`);
+        return el;
+      };
+      const mouse = (el, type, x, y, extra = {}) => {
+        const init = { bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y, ...modInit, ...extra };
+        const ev = type.startsWith('pointer') ? new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', isPrimary: true, ...init })
+          : new MouseEvent(type, init);
+        return el.dispatchEvent(ev);
+      };
+      const focusable = (el) => el.closest('input, textarea, select, button, a[href], [tabindex], [contenteditable=""], [contenteditable="true"], summary');
+      const active = () => {
+        let a = document.activeElement;
+        while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+        return a && a !== document.body ? a : null;
+      };
+      const isText = (el) => el && ((el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color'].includes(el.type)) || el.tagName === 'TEXTAREA' || el.isContentEditable);
+      const insert = (el, text) => {
+        if (document.execCommand('insertText', false, text)) return;
+        if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) {
+          const s = el.selectionStart ?? el.value.length, e = el.selectionEnd ?? el.value.length;
+          el.setRangeText(text, s, e, 'end');
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        }
+      };
+
+      if (k === 'click') {
+        const { x, y, button = 'left', count = 1 } = args;
+        const el = at(x, y);
+        const b = button === 'right' ? 2 : button === 'middle' ? 1 : 0;
+        mouse(el, 'pointerover', x, y); mouse(el, 'mouseover', x, y); mouse(el, 'pointermove', x, y); mouse(el, 'mousemove', x, y);
+        for (let i = 1; i <= count; i++) {
+          const down = mouse(el, 'pointerdown', x, y, { button: b, buttons: 1 << b, detail: i }) && mouse(el, 'mousedown', x, y, { button: b, buttons: 1 << b, detail: i });
+          if (down && b === 0) { const f = focusable(el); if (f) f.focus(); else if (active()) active().blur(); }
+          mouse(el, 'pointerup', x, y, { button: b, detail: i }); mouse(el, 'mouseup', x, y, { button: b, detail: i });
+          if (b === 0) {
+            // Dispatching a click MouseEvent runs activation behaviour (links, checkboxes, submit, labels) per the DOM spec.
+            mouse(el, 'click', x, y, { button: 0, detail: i });
+            if (i === 2) mouse(el, 'dblclick', x, y, { detail: 2 });
+            if (i === 3 && isText(el) && el.select) el.select();
+          } else if (b === 2) mouse(el, 'contextmenu', x, y, { button: 2 });
+        }
+        return true;
+      }
+      if (k === 'hover') {
+        const el = at(args.x, args.y);
+        for (const t of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove']) mouse(el, t, args.x, args.y, t.endsWith('enter') ? { bubbles: false } : {});
+        return true;
+      }
+      if (k === 'drag') {
+        const [x0, y0] = args.from, [x1, y1] = args.to;
+        const src = at(x0, y0);
+        mouse(src, 'pointerdown', x0, y0, { buttons: 1 }); mouse(src, 'mousedown', x0, y0, { buttons: 1 });
+        const draggable = src.closest('[draggable="true"]');
+        let dt = null;
+        if (draggable) { dt = new DataTransfer(); draggable.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x0, clientY: y0 })); }
+        for (let i = 1; i <= 10; i++) {
+          const x = x0 + (x1 - x0) * i / 10, y = y0 + (y1 - y0) * i / 10;
+          const el = at(x, y);
+          mouse(el, 'pointermove', x, y, { buttons: 1 }); mouse(el, 'mousemove', x, y, { buttons: 1 });
+          if (dt) el.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+        }
+        const dst = at(x1, y1);
+        if (dt) { dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x1, clientY: y1 })); draggable.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt })); }
+        mouse(dst, 'pointerup', x1, y1); mouse(dst, 'mouseup', x1, y1);
+        return true;
+      }
+      if (k === 'scroll') {
+        const { x, y, dx, dy } = args;
+        let el = at(x, y);
+        el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: x, clientY: y, deltaX: dx, deltaY: dy, deltaMode: 0 }));
+        for (; el && el !== document.documentElement; el = el.parentElement) {
+          const cs = getComputedStyle(el);
+          const canY = dy && /(auto|scroll|overlay)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight;
+          const canX = dx && /(auto|scroll|overlay)/.test(cs.overflowX) && el.scrollWidth > el.clientWidth;
+          if (canY || canX) { el.scrollBy({ left: dx, top: dy, behavior: 'instant' }); return true; }
+        }
+        window.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+        return true;
+      }
+      if (k === 'type') {
+        const el = active();
+        for (const ch of String(args.text)) {
+          const t = el || document.body;
+          const init = { key: ch, bubbles: true, cancelable: true, composed: true };
+          const ok = t.dispatchEvent(new KeyboardEvent('keydown', init)) && t.dispatchEvent(new KeyboardEvent('keypress', { ...init, charCode: ch.charCodeAt(0) }));
+          if (ok && isText(el)) insert(el, ch === '\n' && el.tagName === 'INPUT' ? '' : ch);
+          t.dispatchEvent(new KeyboardEvent('keyup', init));
+        }
+        return true;
+      }
+      if (k === 'key') {
+        const { key, code, keyCode } = args;
+        const el = active();
+        const t = el || document.body;
+        const init = { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true, ...modInit };
+        let ok = t.dispatchEvent(new KeyboardEvent('keydown', init));
+        if (ok && key.length === 1 && !(mods & 7)) ok = t.dispatchEvent(new KeyboardEvent('keypress', { ...init, charCode: key.charCodeAt(0) }));
+        if (ok) {
+          const ctrl = mods & 6;
+          const text = isText(el);
+          if (ctrl && key.toLowerCase() === 'a') { if (el && el.select) el.select(); else document.execCommand('selectAll'); }
+          else if (ctrl && ['c', 'x', 'v', 'z', 'y'].includes(key.toLowerCase())) document.execCommand({ c: 'copy', x: 'cut', v: 'paste', z: 'undo', y: 'redo' }[key.toLowerCase()]);
+          else if (key === 'Enter') {
+            if (el && el.tagName === 'INPUT' && el.form) el.form.requestSubmit();
+            else if (el && (el.tagName === 'TEXTAREA' || el.isContentEditable)) insert(el, '\n');
+            else if (el && (el.tagName === 'A' || el.tagName === 'BUTTON')) el.click();
+          }
+          else if (key === 'Backspace' && text) document.execCommand('delete');
+          else if (key === 'Delete' && text) document.execCommand('forwardDelete');
+          else if (key === 'Tab') {
+            const all = [...document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]')]
+              .filter((e) => !e.disabled && e.offsetParent !== null);
+            const i = all.indexOf(el);
+            const next = all[(i + ((mods & 8) ? -1 : 1) + all.length) % all.length];
+            if (next) next.focus();
+          }
+          else if (key === ' ' && el && (el.tagName === 'BUTTON' || (el.tagName === 'INPUT' && ['checkbox', 'radio', 'button', 'submit'].includes(el.type)))) el.click();
+          else if (key.length === 1 && !ctrl && text) insert(el, key);
+          else if (text && el.setSelectionRange && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) {
+            const len = el.value.length; let p = el.selectionStart;
+            p = key === 'Home' ? 0 : key === 'End' ? len : key === 'ArrowLeft' ? Math.max(0, p - 1) : Math.min(len, p + 1);
+            el.setSelectionRange(p, p);
+          }
+          else if (!text) {
+            const h = innerHeight * 0.85;
+            const dy = { ArrowDown: 40, ArrowUp: -40, PageDown: h, PageUp: -h, ' ': (mods & 8) ? -h : h, End: 1e9, Home: -1e9 }[key];
+            const dx = { ArrowRight: 40, ArrowLeft: -40 }[key];
+            if (dy || dx) window.scrollBy({ top: dy || 0, left: dx || 0, behavior: 'instant' });
+          }
+        }
+        t.dispatchEvent(new KeyboardEvent('keyup', init));
+        return true;
+      }
+      throw new Error('unknown synth kind ' + k);
+    }
   }
   throw new Error('unknown op ' + op);
 }

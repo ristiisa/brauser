@@ -2,6 +2,8 @@
 // MCP stdio server. First instance owns ws://127.0.0.1:PORT (broker) that the Chrome extension connects to;
 // further instances connect to the broker as peers and their calls are relayed.
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import { acceptUpgrade } from './ws.js';
 import { TOOLS } from './tools.js';
 
@@ -48,9 +50,9 @@ function startBroker() {
     const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('brauser-mcp\n'); });
     srv.on('upgrade', (req, socket, head) => {
       const origin = req.headers.origin || '';
-      // Web pages always send an http(s) Origin: refuse them. Extension = chrome-extension://, peers = no Origin.
+      // Web pages always send an http(s) Origin: refuse them. Extension = chrome-extension:// or moz-extension://, peers = no Origin.
       let role;
-      if (origin.startsWith('chrome-extension://')) role = 'extension';
+      if (origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://')) role = 'extension';
       else if (!origin) role = 'peer';
       else { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
       const conn = acceptUpgrade(req, socket, head);
@@ -67,6 +69,12 @@ function startBroker() {
 // and take over only when the active one goes away, so two browsers never fight over the connection.
 const standby = [];
 
+// Chrome sets <input type=file> from paths through CDP; Firefox needs the bytes, read here on the broker.
+function sendToExtension(id, tool, args) {
+  if (tool === 'file_upload' && extension.browser && extension.browser !== 'chrome') args = { ...args, files: readFiles(args.paths) };
+  extension.send(JSON.stringify({ id, tool, args }));
+}
+
 function activate(conn) {
   extension = conn;
   log('extension active');
@@ -79,7 +87,7 @@ function attachExtension(conn) {
   conn.on('message', (text) => {
     let msg; try { msg = JSON.parse(text); } catch { return; }
     if (msg.type === 'ping') { conn.send('{"type":"pong"}'); return; }
-    if (msg.type === 'hello') { log('hello from extension instance ' + msg.instance); return; }
+    if (msg.type === 'hello') { conn.browser = msg.browser || 'chrome'; log(`hello from ${conn.browser} extension ${msg.instance}`); return; }
     if (msg.id == null) return;
     const r = relayed.get(msg.id);
     if (r) { relayed.delete(msg.id); r.conn.send(JSON.stringify({ ...msg, id: r.theirId })); return; }
@@ -91,8 +99,8 @@ function attachExtension(conn) {
     if (extension !== conn) return;
     extension = null;
     log('extension disconnected: ' + why);
-    failAll('Chrome extension disconnected');
-    for (const [id, r] of relayed) { r.conn.send(JSON.stringify({ id: r.theirId, error: 'Chrome extension disconnected' })); relayed.delete(id); }
+    failAll('Browser extension disconnected');
+    for (const [id, r] of relayed) { r.conn.send(JSON.stringify({ id: r.theirId, error: 'Browser extension disconnected' })); relayed.delete(id); }
     if (standby.length) activate(standby.shift());
   });
 }
@@ -104,7 +112,8 @@ function attachPeer(conn) {
     if (!(await waitExtension(10000))) { conn.send(JSON.stringify({ id: msg.id, error: noExtensionMsg() })); return; }
     const ourId = 'r' + nextId++;
     relayed.set(ourId, { conn, theirId: msg.id });
-    extension.send(JSON.stringify({ id: ourId, tool: msg.tool, args: msg.args }));
+    try { sendToExtension(ourId, msg.tool, msg.args); }
+    catch (e) { relayed.delete(ourId); conn.send(JSON.stringify({ id: msg.id, error: String(e.message || e) })); }
   });
   conn.on('close', () => { for (const [id, r] of relayed) if (r.conn === conn) relayed.delete(id); });
 }
@@ -140,7 +149,20 @@ function ensureTransport() {
 }
 
 function noExtensionMsg() {
-  return 'Chrome extension is not connected. Open Chrome with the brauser-mcp extension loaded (chrome://extensions, Load unpacked: extension folder).';
+  return `No browser is connected on port ${PORT}. Start the browser with the brauser-mcp extension (Chrome: port 18765, Tor Browser / Firefox: port 18766 by default; the port is set in the extension popup).`;
+}
+
+// Firefox cannot set file paths on an <input type=file>: send the bytes. Chrome uses the paths.
+function readFiles(paths) {
+  if (!Array.isArray(paths) || !paths.length) throw new Error('paths is required');
+  const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', pdf: 'application/pdf',
+    txt: 'text/plain', csv: 'text/csv', json: 'application/json', html: 'text/html', zip: 'application/zip', mp4: 'video/mp4', mp3: 'audio/mpeg' };
+  return paths.map((p) => {
+    const st = fs.statSync(p);
+    if (st.size > 50 * 1024 * 1024) throw new Error(`${p} is larger than 50 MB`);
+    const name = path.basename(p);
+    return { name, type: MIME[name.split('.').pop().toLowerCase()] || '', data: fs.readFileSync(p).toString('base64') };
+  });
 }
 
 async function callExtension(tool, args) {
@@ -151,8 +173,10 @@ async function callExtension(tool, args) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Tool ${tool} timed out`)); }, timeout);
     pending.set(id, { resolve, reject, timer });
-    const msg = JSON.stringify({ id, tool, args: args || {} });
-    if (mode === 'broker') extension.send(msg); else peerWs.send(msg);
+    try {
+      if (mode === 'broker') sendToExtension(id, tool, args || {});
+      else peerWs.send(JSON.stringify({ id, tool, args: args || {} }));
+    } catch (e) { clearTimeout(timer); pending.delete(id); reject(e); }
   });
 }
 
@@ -169,7 +193,7 @@ async function handle(msg) {
         protocolVersion: params?.protocolVersion || '2025-06-18',
         capabilities: { tools: {} },
         serverInfo: { name: 'brauser-mcp', version: '0.1.0' },
-        instructions: 'Controls the user\'s real Chrome through the brauser-mcp extension. Start with tabs_context. Tools act on tabs of the "MCP" tab group.',
+        instructions: 'Controls the user\'s real browser (Chrome, or Tor Browser / Firefox) through the brauser-mcp extension. Start with tabs_context. Tools act on the MCP tabs (in Chrome the "MCP" tab group).',
       };
     } else if (method === 'ping') {
       result = {};
@@ -179,7 +203,8 @@ async function handle(msg) {
       const name = params?.name;
       if (!TOOLS.find((t) => t.name === name)) throw Object.assign(new Error('Unknown tool ' + name), { code: -32602 });
       try {
-        const r = await callExtension(name, params.arguments || {});
+        const args = params.arguments || {};
+        const r = await callExtension(name, args);
         result = r && r.content ? r : { content: [{ type: 'text', text: typeof r === 'string' ? r : JSON.stringify(r) }] };
       } catch (e) {
         result = { content: [{ type: 'text', text: String(e.message || e) }], isError: true };

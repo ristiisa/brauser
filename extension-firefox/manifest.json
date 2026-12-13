@@ -1,0 +1,10 @@
+{
+  "manifest_version": 2,
+  "name": "brauser-mcp",
+  "version": "0.1.0",
+  "description": "Brauseri juhtimine MCP kaudu: tabid, lehe sisu, klikid, ekraanipildid. Tor Browserile ja Firefoxile.",
+  "browser_specific_settings": { "gecko": { "id": "brauser-mcp@localhost", "strict_min_version": "128.0" } },
+  "background": { "page": "background.html", "persistent": true },
+  "permissions": ["tabs", "scripting", "storage", "webRequest", "<all_urls>"],
+  "browser_action": { "default_popup": "popup.html", "default_title": "brauser-mcp" }
+}

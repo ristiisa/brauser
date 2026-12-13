@@ -22,7 +22,7 @@ async function connect() {
   let sock;
   try { sock = new WebSocket(`ws://127.0.0.1:${p}`); } catch { scheduleReconnect(); return; }
   ws = sock;
-  sock.onopen = async () => { connected = true; setBadge(); sock.send(JSON.stringify({ type: 'hello', instance: INSTANCE, session: Object.keys(await chrome.storage.session.get(null)) })); };
+  sock.onopen = () => { connected = true; setBadge(); sock.send(JSON.stringify({ type: 'hello', instance: INSTANCE, browser: 'chrome' })); };
   sock.onclose = () => { if (ws === sock) { ws = null; connected = false; setBadge(); scheduleReconnect(); } };
   sock.onerror = () => {};
   sock.onmessage = async (ev) => {

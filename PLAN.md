@@ -27,6 +27,15 @@ tabs_context, tabs_create, tabs_close, navigate, read_page, find, get_page_text,
 zoom, wait), form_input, javascript_tool, read_console_messages, read_network_requests,
 resize_window, file_upload.
 
+## Tor Browser / Firefox
+
+Kaust `extension-firefox`: sama protokoll ja tööriistad, Firefoxi API-dega.
+- MV2 püsiv taustaleht (WebSocket ei sure), `proxy.onRequest` saadab 127.0.0.1 otse, mitte Tori kaudu.
+- Pole CDP-d: klikid/klahvid/kerimine sünteetiliste DOM-sündmustena (`page.js`, ühine Chrome'iga),
+  ekraanipilt `tabs.captureVisibleTab`, JS `scripting` MAIN world, konsool MAIN world hookiga, võrk `webRequest`.
+- Tabigruppe pole: extension jälgib enda avatud tabe.
+- Vaikimisi port 18766, et Chrome (18765) ja Tor oleksid eraldi MCP serverid (`brauser` ja `tor`).
+
 ## Sammud
 
 1. MCP server + WS vahendaja (server/index.js)
