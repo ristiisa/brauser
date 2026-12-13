@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "brauser-mcp",
+  "version": "0.1.0",
+  "description": "Brauseri juhtimine MCP kaudu: tabid, lehe sisu, klikid, ekraanipildid.",
+  "minimum_chrome_version": "116",
+  "background": { "service_worker": "background.js", "type": "module" },
+  "permissions": ["tabs", "tabGroups", "scripting", "debugger", "storage", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "action": { "default_popup": "popup.html", "default_title": "brauser-mcp" }
+}
