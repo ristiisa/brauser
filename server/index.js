@@ -6,9 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { acceptUpgrade } from './ws.js';
 import { TOOLS } from './tools.js';
+import { Bidi } from './bidi.js';
 
 const PORT = Number(process.env.BRAUSER_MCP_PORT || 18765);
 const CALL_TIMEOUT = Number(process.env.BRAUSER_MCP_TIMEOUT || 120000);
+// BRAUSER_MCP_BIDI=<port>: drive Tor Browser / Firefox over WebDriver BiDi instead of an extension (broker only).
+const BIDI_PORT = process.env.BRAUSER_MCP_BIDI ? Number(process.env.BRAUSER_MCP_BIDI) : null;
 const log = (...a) => process.stderr.write('[brauser-mcp] ' + a.join(' ') + '\n');
 
 // ---------- transport to extension (broker or peer) ----------
@@ -52,7 +55,7 @@ function startBroker() {
       const origin = req.headers.origin || '';
       // Web pages always send an http(s) Origin: refuse them. Extension = chrome-extension:// or moz-extension://, peers = no Origin.
       let role;
-      if (origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://')) role = 'extension';
+      if (!BIDI_PORT && (origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://'))) role = 'extension';
       else if (!origin) role = 'peer';
       else { socket.end('HTTP/1.1 403 Forbidden\r\n\r\n'); return; }
       const conn = acceptUpgrade(req, socket, head);
@@ -109,6 +112,13 @@ function attachPeer(conn) {
   conn.on('message', async (text) => {
     let msg; try { msg = JSON.parse(text); } catch { return; }
     if (msg.id == null || !msg.tool) return;
+    if (BIDI_PORT) {
+      let reply;
+      try { reply = { id: msg.id, result: await runBidi(msg.tool, msg.args || {}) }; }
+      catch (e) { reply = { id: msg.id, error: String(e.message || e) }; }
+      conn.send(JSON.stringify(reply));
+      return;
+    }
     if (!(await waitExtension(10000))) { conn.send(JSON.stringify({ id: msg.id, error: noExtensionMsg() })); return; }
     const ourId = 'r' + nextId++;
     relayed.set(ourId, { conn, theirId: msg.id });
@@ -165,8 +175,15 @@ function readFiles(paths) {
   });
 }
 
+let bidi = null;
+function runBidi(tool, args) {
+  bidi ||= new Bidi(BIDI_PORT, log);
+  return bidi.run(tool, args);
+}
+
 async function callExtension(tool, args) {
   if (!mode || (mode === 'peer' && !peerWs)) await ensureTransport();
+  if (mode === 'broker' && BIDI_PORT) return runBidi(tool, args || {});
   if (mode === 'broker' && !(await waitExtension(10000))) throw new Error(noExtensionMsg());
   const id = nextId++;
   const timeout = CALL_TIMEOUT + (args?.duration ? args.duration * 1000 : 0);

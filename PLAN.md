@@ -36,6 +36,18 @@ Kaust `extension-firefox`: sama protokoll ja tööriistad, Firefoxi API-dega.
 - Tabigruppe pole: extension jälgib enda avatud tabe.
 - Vaikimisi port 18766, et Chrome (18765) ja Tor oleksid eraldi MCP serverid (`brauser` ja `tor`).
 
+## Tor Browser BiDi kaudu (eelistatud Tori jaoks)
+
+`server/bidi.js`: MCP server juhib Tori otse WebDriver BiDi kaudu (`ws://127.0.0.1:9227/session`), extensionit pole.
+Tor käivitatakse lipuga `--remote-debugging-port=9227` (otsetee `tools/tor-mcp.cmd`).
+- Keskkond: `BRAUSER_MCP_BIDI=9227` valib tagaosa, `BRAUSER_MCP_PORT=18767` on vahendaja port (üks BiDi sessioon,
+  teised MCP kliendid käivad vahendaja kaudu nagu extensioni puhul).
+- Sisend `input.performActions` (isTrusted=true), failid `input.setFiles`, ekraanipilt `captureScreenshot`,
+  leht `script.callFunction` sandboxis sama `page.js`-iga, JS `script.evaluate`, konsool `log.entryAdded`,
+  võrk `network.*` + `network.getData` vastuse sisuks.
+- Tabid: BiDi kontekstid saavad numbrilised tabId-d; MCP tabid = need, mille server avas.
+- Koordinaadid: ekraanipildi pikslites; kui ekraanipilt on suurem kui CSS vaade (dpr), jagatakse.
+
 ## Sammud
 
 1. MCP server + WS vahendaja (server/index.js)
